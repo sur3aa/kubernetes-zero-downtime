@@ -77,7 +77,14 @@ def bad_release():
     went = kubectl("-n", "shop", "rollout", "status", "deployment/shop", "--timeout=60s", check=False)
     print("    Kubernetes said:", (went.stderr or went.stdout).strip().splitlines()[-1])
     kubectl("-n", "shop", "rollout", "undo", "deployment/shop")
-    kubectl("-n", "shop", "rollout", "status", "deployment/shop", "--timeout=90s")
+    # "rollout status" can repeat the failure we just undid, so look at the copies themselves.
+    for _ in range(90):
+        shop = json.loads(kubectl("-n", "shop", "get", "deployment", "shop", "-o", "json").stdout)
+        now, wanted = shop["status"], shop["spec"]["replicas"]
+        if now.get("observedGeneration") == shop["metadata"]["generation"] and now.get("updatedReplicas") == now.get("availableReplicas") == now.get("replicas") == wanted:
+            return
+        time.sleep(1)
+    raise SystemExit("The old version didn't come back.")
 
 
 def one_server():
@@ -149,7 +156,7 @@ def locks():
                        "import socket; socket.create_connection(('1.1.1.1', 443), 4); print('connected')", check=False)
     root = kubectl("-n", "shop", "run", "root", "--image=shop:local", "--overrides",
                    json.dumps({"spec": {"containers": [{"name": "root", "image": "shop:local", "securityContext": {"runAsUser": 0}}]}}), check=False)
-    write = kubectl("-n", "shop", "exec", "deployment/shop", "--", "python", "-c", "open('/app/app.py', 'a')", check=False)
+    write = kubectl("-n", "shop", "exec", "deployment/shop", "--", "python", "-c", "open('/tmp/x', 'w')", check=False)
     kubectl("-n", "shop", "delete", "networkpolicy", "shop")
     time.sleep(5)
     without = kubectl("-n", "strangers", "exec", "stranger", "--", *ask, check=False)
@@ -158,7 +165,7 @@ def locks():
         ("A pod from elsewhere can't", "200" not in stranger.stdout and "timed out" in stranger.stderr, why(stranger)),
         ("The shop can't call out to the internet", "connected" not in call_out.stdout and "timed out" in call_out.stderr.lower(), why(call_out)),
         ("A pod that wants to be root is refused", root.returncode != 0 and "violates PodSecurity" in root.stderr, root.stderr.strip()[:110]),
-        ("The app can't change its own files", "Read-only file system" in write.stderr or "Permission denied" in write.stderr, why(write)),
+        ("The app can't write to its disk, not even /tmp", "Read-only file system" in write.stderr, why(write)),
         ("Without the network rule, the stranger gets in", without.stdout.strip() == "200", without.stdout.strip()),
     ]
 
