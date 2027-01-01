@@ -20,6 +20,8 @@ Twelve customers ask for a page over and over, and never retry. These are from [
 | Every server is emptied at once | 0 of 4,018 failed | No disruption budget: **447** of 1,491 |
 | One copy gets stuck | 18 of 2,467 failed | No probes: **238** of 950 |
 
+Emptying every server at once isn't made safe: Kubernetes refuses to take the last two copies, and the maintenance has to wait.
+
 The script undoes the broken version as soon as the rollout ends. In real life it would go on failing until somebody noticed.
 
 The settings are in [`deploy/`](deploy), with a comment on each one that matters. The trouble is in [`tests/drill.py`](tests/drill.py).
