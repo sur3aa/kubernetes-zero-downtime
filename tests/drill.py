@@ -44,8 +44,10 @@ def one_copy(t):
 def install(change=None):
     """A fresh shop with the settings in deploy/, minus whatever `change` takes out."""
     kubectl("delete", "namespace", "shop", "--ignore-not-found", "--wait")
-    made = json.loads(kubectl("create", "--dry-run=client", "-o", "json", "-k", str(ROOT / "deploy")).stdout)
-    things = {t["kind"]: t for t in made["items"]}
+    things, text = {}, kubectl("create", "--dry-run=client", "-o", "json", "-k", str(ROOT / "deploy")).stdout.strip()
+    while text:  # kubectl prints one JSON object after another
+        thing, end = json.JSONDecoder().raw_decode(text)
+        things[thing["kind"]], text = thing, text[end:].strip()
     if change:
         change(things)
     for kind in ("Namespace", "Deployment", "Service", "PodDisruptionBudget", "NetworkPolicy"):
