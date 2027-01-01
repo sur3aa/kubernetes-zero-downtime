@@ -104,7 +104,7 @@ NOTHING = 0
 # name: (trouble, seconds of customers, most failures allowed with the settings, {what is taken out: how})
 DRILLS = {
     "update": [(update, "A new version", 60, NOTHING, {"no readiness probe": no_readiness, "no pause before stopping": no_pause})],
-    "bad-release": [(bad_release, "A release that only gives errors", 75, NOTHING, {"no readiness probe": no_readiness, "stop the old, then start the new": stop_then_start})],
+    "bad-release": [(bad_release, "A release that only gives errors", 105, NOTHING, {"no readiness probe": no_readiness, "stop the old, then start the new": stop_then_start})],
     "maintenance": [(one_server, "One server taken away", 45, NOTHING, {"only one copy": one_copy}),
                     (every_server, "Every server taken away at once", 85, NOTHING, {"no disruption budget": no_budget})],
     # A stuck copy can't be noticed instantly, so this one has a limit instead of zero.
