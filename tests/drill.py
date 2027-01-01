@@ -89,7 +89,7 @@ def one_server():
 def every_server():
     done = kubectl("drain", *workers(), "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=25s", check=False)
     refused = [line for line in done.stderr.splitlines() if "disruption budget" in line]
-    print("    Kubernetes said:", refused[0].strip()[:160] if refused else "all three servers emptied")
+    print("    Kubernetes said:", refused[0].split("): ")[-1].split("retry after 5s: ")[-1].strip() if refused else "all three servers emptied")
     time.sleep(5)
 
 
@@ -106,7 +106,7 @@ DRILLS = {
     "update": [(update, "A new version", 60, NOTHING, {"no readiness probe": no_readiness, "no pause before stopping": no_pause})],
     "bad-release": [(bad_release, "A release that only gives errors", 75, NOTHING, {"no readiness probe": no_readiness, "stop the old, then start the new": stop_then_start})],
     "maintenance": [(one_server, "One server taken away", 45, NOTHING, {"only one copy": one_copy}),
-                    (every_server, "Every server taken away at once", 50, NOTHING, {"no disruption budget": no_budget})],
+                    (every_server, "Every server taken away at once", 85, NOTHING, {"no disruption budget": no_budget})],
     # A stuck copy can't be noticed instantly, so this one has a limit instead of zero.
     "hang": [(hang, "One copy gets stuck", 55, 60, {"no probes": no_probes})],
 }
@@ -133,6 +133,12 @@ def describe(seen):
     return f"{seen['failed']} of {seen['asked']} failed ({why})" + (f", from {seen['first']} s to {seen['last']} s" if seen["failed"] else "")
 
 
+def why(done):
+    """The error itself, without kubectl's own last line."""
+    lines = [line for line in done.stderr.strip().splitlines() if "command terminated" not in line]
+    return lines[-1] if lines else done.stdout.strip()
+
+
 def locks():
     """The rules about who may talk to the shop, and what may run beside it."""
     install()
@@ -149,10 +155,10 @@ def locks():
     without = kubectl("-n", "strangers", "exec", "stranger", "--", *ask, check=False)
     return [
         ("A customer can reach the shop", friend.stdout.strip() == "200", friend.stdout.strip()),
-        ("A pod from elsewhere can't", "200" not in stranger.stdout and "timed out" in stranger.stderr, stranger.stderr.strip().splitlines()[-1:]),
-        ("The shop can't call out to the internet", "connected" not in call_out.stdout and "timed out" in call_out.stderr.lower(), call_out.stderr.strip().splitlines()[-1:]),
+        ("A pod from elsewhere can't", "200" not in stranger.stdout and "timed out" in stranger.stderr, why(stranger)),
+        ("The shop can't call out to the internet", "connected" not in call_out.stdout and "timed out" in call_out.stderr.lower(), why(call_out)),
         ("A pod that wants to be root is refused", root.returncode != 0 and "violates PodSecurity" in root.stderr, root.stderr.strip()[:110]),
-        ("The app can't change its own files", "Read-only file system" in write.stderr or "Permission denied" in write.stderr, write.stderr.strip().splitlines()[-1:]),
+        ("The app can't change its own files", "Read-only file system" in write.stderr or "Permission denied" in write.stderr, why(write)),
         ("Without the network rule, the stranger gets in", without.stdout.strip() == "200", without.stdout.strip()),
     ]
 
