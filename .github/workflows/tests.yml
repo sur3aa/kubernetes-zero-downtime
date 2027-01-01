@@ -1,0 +1,38 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        drill: [update, bad-release, maintenance, hang, locks]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a cluster
+        run: |
+          kind version
+          kind create cluster --config tests/cluster.yaml --wait 120s
+          kubectl version
+      - name: Build the shop
+        run: |
+          docker build -q -t shop:local app
+          kind load docker-image shop:local
+          kubectl apply -f tests/customers.yaml
+          kubectl -n customers wait --for=condition=Ready pod/customers --timeout=90s
+          kubectl -n strangers wait --for=condition=Ready pod/stranger --timeout=90s
+      - name: Cause trouble
+        run: python3 tests/drill.py ${{ matrix.drill }}
+      - name: What the cluster was doing
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl -n shop get events --sort-by=.lastTimestamp | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.drill }}
+          path: results/

@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  replicas: 3
+  # Say a rollout has failed after this long, instead of waiting for ever.
+  progressDeadlineSeconds: 30
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: {app: shop}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0 # never fewer copies than normal
+      maxSurge: 1
+  template:
+    metadata:
+      labels: {app: shop}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      # Put the copies on different servers, so losing one server never loses them all.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: shop}
+      containers:
+        - name: shop
+          image: shop:local
+          env:
+            - {name: VERSION, value: "1"}
+          ports:
+            - {name: http, containerPort: 8080}
+          # No customers until this copy says it can serve them.
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 1
+            failureThreshold: 2
+          # Restart a copy that is stuck. Slower than readiness on purpose: a busy copy isn't a dead one.
+          livenessProbe:
+            httpGet: {path: /live, port: http}
+            periodSeconds: 3
+            failureThreshold: 3
+          # Keep serving while the other servers hear that this copy is leaving.
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

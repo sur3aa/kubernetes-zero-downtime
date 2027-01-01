@@ -1,0 +1,15 @@
+# Only the customers' namespace can reach the shop, and the shop can't call out to anything.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: customers}
+      ports:
+        - {port: http}

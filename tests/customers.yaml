@@ -1,0 +1,24 @@
+# The customers live on the control server, so taking a shop server away never takes them with it.
+apiVersion: v1
+kind: Namespace
+metadata: {name: customers}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: customers, namespace: customers}
+spec:
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  tolerations: [{operator: Exists}]
+  containers: [{name: customers, image: "shop:local", command: [sleep, infinity]}]
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: strangers}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: stranger, namespace: strangers}
+spec:
+  tolerations: [{operator: Exists}]
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  containers: [{name: stranger, image: "shop:local", command: [sleep, infinity]}]

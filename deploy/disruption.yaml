@@ -1,0 +1,10 @@
+# Maintenance may take one copy at a time, never two.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: shop}
