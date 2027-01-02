@@ -1,6 +1,6 @@
 """Causes trouble on a real cluster while customers are using the shop, and counts who was let down.
 
-    python tests/drill.py update     one of: update, bad-release, maintenance, power-cut, hang, spread, locks
+    python tests/drill.py update     one of: update, bad-release, maintenance, power-cut, hang, spread, broken, locks
 
 Each kind of trouble runs with the settings in deploy/, then again with one setting taken out.
 It fails if a customer is dropped with the settings, and also if none is dropped without them:
@@ -41,9 +41,13 @@ def spread_with_old_copies(t):
 
 
 def same_server(t):
-    spec = t["Deployment"]["spec"]["template"]["spec"]
-    del spec["topologySpreadConstraints"]
-    spec["nodeSelector"] = {"kubernetes.io/hostname": workers()[0]}
+    """Close the other servers while the copies are being placed. The power cut opens them again."""
+    for server in workers()[1:]:
+        kubectl("cordon", server)
+
+
+def wait_five_minutes(t): del t["Deployment"]["spec"]["template"]["spec"]["tolerations"]
+def protect_broken_copies(t): del t["PodDisruptionBudget"]["spec"]["unhealthyPodEvictionPolicy"]
 
 
 def one_copy(t):
@@ -111,9 +115,22 @@ def every_server():
 
 
 def power_cut():
-    """No goodbye: the server is there, and then it isn't. In kind, a server is a Docker container."""
-    subprocess.run(["docker", "kill", shop_pods()[0]["spec"]["nodeName"]], check=True, capture_output=True)
-    time.sleep(110)
+    """No goodbye: the server is there, and then it isn't. In kind, a server is a Docker container.
+
+    Returns how long it took to have three working copies again, or None."""
+    dead, back = shop_pods()[0]["spec"]["nodeName"], None
+    for server in workers():
+        kubectl("uncordon", server)
+    subprocess.run(["docker", "kill", dead], check=True, capture_output=True)
+    began = time.monotonic()
+    while time.monotonic() - began < 110:
+        working = [p for p in shop_pods() if p["spec"].get("nodeName") != dead and "deletionTimestamp" not in p["metadata"]
+                   and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))]
+        if back is None and len(working) >= 3:
+            back = round(time.monotonic() - began)
+        time.sleep(1)
+    print("    Three working copies again after", f"{back} s" if back else "more than 110 s")
+    return back
 
 
 def hang():
@@ -124,15 +141,15 @@ def hang():
 
 
 NOTHING = 0
-OVER_BY = "over by"  # some failures are allowed, but none after this many seconds
-# name: (trouble, seconds of customers, what is allowed with the settings, {what is taken out: how})
+def survived(seen): return seen["failed"] < seen["asked"] * 0.15 and seen["returned"] is not None
+# name: (trouble, seconds of customers, most failures allowed with the settings, or a rule, {what is taken out: how})
 DRILLS = {
     "update": [(update, "A new version", 60, NOTHING, {"no readiness probe": no_readiness, "no pause before stopping": no_pause})],
     "bad-release": [(bad_release, "A release that only gives errors", 105, NOTHING, {"no readiness probe": no_readiness, "stop the old, then start the new": stop_then_start})],
     "maintenance": [(one_server, "One server taken away", 45, NOTHING, {"only one copy": one_copy}),
                     (every_server, "Every server taken away at once", 85, NOTHING, {"no disruption budget": no_budget})],
-    # Nobody can be told about a power cut, so customers fail until Kubernetes notices. Then it has to be over.
-    "power-cut": [(power_cut, "One server loses power", 130, (OVER_BY, 90), {"every copy on that server": same_server})],
+    # Nobody can be told about a power cut, so the requests sent to that copy fail until Kubernetes notices.
+    "power-cut": [(power_cut, "One server loses power", 130, survived, {"every copy on that server": same_server, "the usual five-minute wait": wait_five_minutes})],
     # A stuck copy can't be noticed instantly, so this one has a limit instead of zero.
     "hang": [(hang, "One copy gets stuck", 55, 60, {"no probes": no_probes})],
 }
@@ -144,9 +161,9 @@ def measure(trouble, seconds):
                                  stdout=subprocess.PIPE, text=True)
     time.sleep(5)
     began = time.monotonic()
-    trouble()
+    returned = trouble()
     took = time.monotonic() - began
-    seen = json.loads(customers.communicate(timeout=seconds + 60)[0])
+    seen = {**json.loads(customers.communicate(timeout=seconds + 60)[0]), "returned": returned}
     if took + 5 > seconds:
         raise SystemExit(f"The customers left after {seconds} s but the trouble took {took:.0f} s, so this proves nothing.")
     for server in workers():
@@ -157,9 +174,7 @@ def measure(trouble, seconds):
 
 
 def allowed(seen, limit):
-    if isinstance(limit, tuple):
-        return (seen["last"] or 0) <= limit[1]
-    return seen["failed"] <= limit
+    return limit(seen) if callable(limit) else seen["failed"] <= limit
 
 
 def describe(seen):
@@ -215,7 +230,32 @@ def spread():
     ]
 
 
-CHECKS = {"locks": locks, "spread": spread}
+def broken():
+    """Every copy is broken, and a server needs maintenance. Nobody is being served, so nothing is lost by moving one."""
+    found = []
+    for change in (None, protect_broken_copies):
+        install(change)
+        kubectl("-n", "shop", "patch", "deployment", "shop", "-p", '{"spec": {"strategy": {"type": "Recreate", "rollingUpdate": null}}}')
+        kubectl("-n", "shop", "set", "env", "deployment/shop", "FAULT=errors")
+        for _ in range(60):
+            pods = shop_pods()
+            if len(pods) == 3 and all(p["status"]["phase"] == "Running" and {"name": "FAULT", "value": "errors"} in p["spec"]["containers"][0]["env"] for p in pods):
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit("The broken copies never started, so this proves nothing.")
+        where = pods[0]["spec"]["nodeName"]
+        done = kubectl("drain", where, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=40s", check=False)
+        kubectl("uncordon", where)
+        found.append(done)
+    good, old = found
+    return [
+        ("With every copy broken, a server can still be emptied", good.returncode == 0, good.stdout.strip().splitlines()[-1]),
+        ("Protecting broken copies too, it can't", old.returncode != 0 and "disruption budget" in old.stderr, why(old)[:160]),
+    ]
+
+
+CHECKS = {"locks": locks, "spread": spread, "broken": broken}
 
 
 def main(name):

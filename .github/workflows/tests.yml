@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drill: [update, bad-release, maintenance, power-cut, hang, spread, locks]
+        drill: [update, bad-release, maintenance, power-cut, hang, spread, broken, locks]
     steps:
       - uses: actions/checkout@v7
       - name: Start a cluster
