@@ -6,5 +6,8 @@ metadata:
   namespace: shop
 spec:
   minAvailable: 2
+  # A copy that isn't serving anyone may always be moved. Otherwise, if every copy is broken,
+  # no server can be emptied until somebody fixes the shop.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels: {app: shop}

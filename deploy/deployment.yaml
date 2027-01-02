@@ -30,6 +30,13 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels: {app: shop}
+          # Count only copies of the same version. Otherwise an update also spreads around the old
+          # copies, and when those are gone two new ones can be left on one server.
+          matchLabelKeys: [pod-template-hash]
+      # Replace the copies on a dead server after 30 seconds. Kubernetes waits five minutes by default.
+      tolerations:
+        - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+        - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
       containers:
         - name: shop
           image: shop:local
