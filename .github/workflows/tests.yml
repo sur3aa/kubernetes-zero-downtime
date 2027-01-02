@@ -36,3 +36,17 @@ jobs:
         with:
           name: results-${{ matrix.drill }}
           path: results/
+
+  # What a visitor would type, copied out of the README, so the two can't drift apart.
+  readme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - name: Do exactly what the README says
+        run: |
+          sed -n '/^## Try it/,/^You.*settings\|^It deletes/p' README.md | sed -n '/^```bash$/,/^```$/{/^```/!p}' > readme.sh
+          test -s readme.sh
+          bash -ex readme.sh
