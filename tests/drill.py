@@ -1,6 +1,6 @@
 """Causes trouble on a real cluster while customers are using the shop, and counts who was let down.
 
-    python tests/drill.py update     one of: update, bad-release, maintenance, hang, locks
+    python tests/drill.py update     one of: update, bad-release, maintenance, power-cut, hang, spread, locks
 
 Each kind of trouble runs with the settings in deploy/, then again with one setting taken out.
 It fails if a customer is dropped with the settings, and also if none is dropped without them:
@@ -34,6 +34,16 @@ def no_liveness(t): del container(t)["livenessProbe"]
 def no_probes(t): no_readiness(t), no_liveness(t)
 def stop_then_start(t): t["Deployment"]["spec"]["strategy"] = {"type": "Recreate"}
 def no_budget(t): del t["PodDisruptionBudget"]
+
+
+def spread_with_old_copies(t):
+    del t["Deployment"]["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["matchLabelKeys"]
+
+
+def same_server(t):
+    spec = t["Deployment"]["spec"]["template"]["spec"]
+    del spec["topologySpreadConstraints"]
+    spec["nodeSelector"] = {"kubernetes.io/hostname": workers()[0]}
 
 
 def one_copy(t):
@@ -100,6 +110,12 @@ def every_server():
     time.sleep(5)
 
 
+def power_cut():
+    """No goodbye: the server is there, and then it isn't. In kind, a server is a Docker container."""
+    subprocess.run(["docker", "kill", shop_pods()[0]["spec"]["nodeName"]], check=True, capture_output=True)
+    time.sleep(110)
+
+
 def hang():
     address = shop_pods()[0]["status"]["podIP"]
     kubectl("-n", "customers", "exec", "customers", "--", "python", "-c",
@@ -108,12 +124,15 @@ def hang():
 
 
 NOTHING = 0
-# name: (trouble, seconds of customers, most failures allowed with the settings, {what is taken out: how})
+OVER_BY = "over by"  # some failures are allowed, but none after this many seconds
+# name: (trouble, seconds of customers, what is allowed with the settings, {what is taken out: how})
 DRILLS = {
     "update": [(update, "A new version", 60, NOTHING, {"no readiness probe": no_readiness, "no pause before stopping": no_pause})],
     "bad-release": [(bad_release, "A release that only gives errors", 105, NOTHING, {"no readiness probe": no_readiness, "stop the old, then start the new": stop_then_start})],
     "maintenance": [(one_server, "One server taken away", 45, NOTHING, {"only one copy": one_copy}),
                     (every_server, "Every server taken away at once", 85, NOTHING, {"no disruption budget": no_budget})],
+    # Nobody can be told about a power cut, so customers fail until Kubernetes notices. Then it has to be over.
+    "power-cut": [(power_cut, "One server loses power", 130, (OVER_BY, 90), {"every copy on that server": same_server})],
     # A stuck copy can't be noticed instantly, so this one has a limit instead of zero.
     "hang": [(hang, "One copy gets stuck", 55, 60, {"no probes": no_probes})],
 }
@@ -131,8 +150,16 @@ def measure(trouble, seconds):
     if took + 5 > seconds:
         raise SystemExit(f"The customers left after {seconds} s but the trouble took {took:.0f} s, so this proves nothing.")
     for server in workers():
+        subprocess.run(["docker", "start", server], check=True, capture_output=True)  # does nothing if it's running
         kubectl("uncordon", server)
+    kubectl("wait", "--for=condition=Ready", "node", "--all", "--timeout=90s")
     return seen
+
+
+def allowed(seen, limit):
+    if isinstance(limit, tuple):
+        return (seen["last"] or 0) <= limit[1]
+    return seen["failed"] <= limit
 
 
 def describe(seen):
@@ -170,10 +197,31 @@ def locks():
     ]
 
 
+def spread():
+    """Losing one server must never mean losing two copies, so look where they are after each update."""
+    found = []
+    for change in (None, spread_with_old_copies):
+        install(change)
+        servers = []
+        for version in range(2, 10):
+            kubectl("-n", "shop", "set", "env", "deployment/shop", f"VERSION={version}")
+            kubectl("-n", "shop", "rollout", "status", "deployment/shop", "--timeout=90s")
+            servers.append(len({p["spec"]["nodeName"] for p in shop_pods() if "deletionTimestamp" not in p["metadata"]}))
+        found.append(servers)
+    good, old = found
+    return [
+        ("After each of 8 updates, the 3 copies are on 3 servers", set(good) == {3}, f"servers used: {good}"),
+        ("Counting old copies as well, two end up together", min(old) < 3, f"servers used: {old}"),
+    ]
+
+
+CHECKS = {"locks": locks, "spread": spread}
+
+
 def main(name):
     rows, ok = [], True
-    if name == "locks":
-        for what, passed, detail in locks():
+    if name in CHECKS:
+        for what, passed, detail in CHECKS[name]():
             ok &= passed
             print("pass" if passed else "FAIL", "|", what, "|", detail, flush=True)
             rows.append({"what": what, "passed": passed})
@@ -183,7 +231,7 @@ def main(name):
                 print(f"{title}, {label}", flush=True)
                 install(change)
                 seen = measure(trouble, seconds)
-                passed = seen["failed"] <= limit if change is None else seen["failed"] > limit
+                passed = allowed(seen, limit) == (change is None)
                 ok &= passed
                 print("   ", "pass" if passed else "FAIL", "|", describe(seen), flush=True)
                 rows.append({"trouble": title, "settings": label, "passed": passed, **seen})

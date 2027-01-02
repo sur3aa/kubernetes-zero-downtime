@@ -30,6 +30,9 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels: {app: shop}
+          # Count only copies of the same version. Otherwise an update also spreads around the old
+          # copies, and when those are gone two new ones can be left on one server.
+          matchLabelKeys: [pod-template-hash]
       containers:
         - name: shop
           image: shop:local
